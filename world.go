@@ -1,0 +1,80 @@
+// Package leaselie finds code that trusts a lease after it has expired.
+//
+// It runs two clients against a simulated lease service and store, pauses one
+// of them at every step for longer than its lease, and checks the result.
+package leaselie
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"time"
+)
+
+// ErrStale means the store has already seen a newer token for the key.
+var ErrStale = errors.New("stale token")
+
+// Lease is exclusive until Expires, unless its holder is paused and keeps
+// acting on it. A later lease always has a higher Token.
+type Lease struct {
+	Name    string
+	Token   uint64
+	Expires time.Duration // on the clock that Node.Now reads
+}
+
+// world is the lease service, the store and the clock. Only one client runs at
+// a time, so it needs no lock.
+type world struct {
+	now    time.Duration
+	tokens uint64
+	leases map[string]Lease
+	values map[string]string
+	seen   map[string]uint64 // highest token used on each key
+	trace  []string
+}
+
+func newWorld(start map[string]string) *world {
+	values := maps.Clone(start)
+	if values == nil {
+		values = map[string]string{}
+	}
+	return &world{leases: map[string]Lease{}, values: values, seen: map[string]uint64{}}
+}
+
+func (w *world) log(format string, args ...any) {
+	w.trace = append(w.trace, fmt.Sprintf(format, args...))
+}
+
+// acquire waits for the current lease to expire if it was not released.
+func (w *world) acquire(name string, ttl time.Duration) Lease {
+	if held, ok := w.leases[name]; ok {
+		w.now = max(w.now, held.Expires)
+	}
+	w.tokens++
+	lease := Lease{Name: name, Token: w.tokens, Expires: w.now + ttl}
+	w.leases[name] = lease
+	return lease
+}
+
+// release ignores a lease that someone else has replaced.
+func (w *world) release(lease Lease) {
+	if w.leases[lease.Name].Token == lease.Token {
+		delete(w.leases, lease.Name)
+	}
+}
+
+// expireAll moves the clock to the moment the last lease runs out.
+func (w *world) expireAll() {
+	for _, lease := range w.leases {
+		w.now = max(w.now, lease.Expires)
+	}
+}
+
+// fence records the token, or rejects it when a newer one was used on the key.
+func (w *world) fence(key string, token uint64) error {
+	if token < w.seen[key] {
+		return fmt.Errorf("%s: token %d after %d: %w", key, token, w.seen[key], ErrStale)
+	}
+	w.seen[key] = token
+	return nil
+}
