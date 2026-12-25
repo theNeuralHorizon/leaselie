@@ -42,6 +42,19 @@ func (n *Node) Acquire(name string, ttl time.Duration) Lease {
 	return lease
 }
 
+// Renew makes a lease you still hold run for ttl from now, with the same token.
+// It returns ErrLost if the lease has already ended.
+func (n *Node) Renew(lease Lease, ttl time.Duration) (Lease, error) {
+	n.step()
+	renewed, err := n.world.renew(lease, ttl)
+	if err != nil {
+		n.world.log("%s: renewal rejected, %v", n.name, err)
+		return Lease{}, err
+	}
+	n.world.log("%s: renew %s until %v, token %d", n.name, lease.Name, renewed.Expires, lease.Token)
+	return renewed, nil
+}
+
 // Release gives the lease up. Releasing a lease you have lost does nothing.
 func (n *Node) Release(lease Lease) {
 	n.step()
