@@ -7,7 +7,8 @@ collection, a slow disk, a suspended VM), wakes up, and carries on as if it stil
 
 leaselie runs two clients against a simulated lease service and store. It pauses one client
 before every step, past the end of its lease, lets the other run for every possible number of
-steps, and checks the result each time.
+steps, and checks the result each time. Then it does it all again with the other client's clock
+set back by the length of the pause.
 
 ## use it
 
@@ -37,7 +38,9 @@ Two clients each add 10 to a balance of 100. If both report success it must be 1
 | takes the lease, then reads and writes | loses a deposit |
 | also checks the expiry just before writing | loses a deposit |
 | also sends its fencing token with the write | loses a deposit |
-| sends its fencing token with the read and the write | holds in all 50 schedules |
+| sends its fencing token with the read and the write | holds in all 100 schedules |
+| fences both with a timestamp from its own clock | loses a deposit, but only when a clock jumps |
+| makes that timestamp unique to the client | holds in all 99 schedules |
 
 The third row is easy to miss. The store can only reject an old token after it has seen a
 newer one, and a plain read does not show it one:
@@ -56,6 +59,27 @@ balance is 110, want 120
   B: release account, token 2
 ```
 
+The fifth row passes every schedule where the clocks agree. It breaks when the second holder's
+clock is set back and reads the same time the first one saw. Both then carry the same token, and
+the store cannot tell them apart:
+
+```
+balance is 110, want 120
+  A: acquire account at 0s, token 1
+  A: now is 0s
+  A: paused until 10s
+  B: clock set back 10s
+  B: acquire account at 10s, token 2
+  B: now is 0s
+  B: read balance = "100" with token 0
+  A: resumes
+  A: read balance = "100" with token 0
+  A: write balance = "110" with token 0
+  B: write balance = "110" with token 0
+```
+
+Schedules without a clock jump run first, so if a trace mentions one, pauses alone were not enough.
+
 ## run the tests
 
 Needs Go 1.26 or newer.
@@ -67,7 +91,8 @@ go test -v ./...
 ## what is missing
 
 - Two clients and one pause per schedule. A bug that needs more will not be found.
-- Both clients read the same clock, and it never jumps.
+- The only clock jump is one client's clock going back by exactly the length of the pause. Forward
+  jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
 - `Acquire` always waits. There is no try-lock, renewal or lost reply.
 - Clients must be written against `Node`. There is no adapter for Redis, etcd or a real store.

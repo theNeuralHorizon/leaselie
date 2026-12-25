@@ -26,11 +26,12 @@ func (n *Node) step() {
 	}
 }
 
-// Now reads the clock.
+// Now reads this client's own clock, which can jump backwards.
 func (n *Node) Now() time.Duration {
 	n.step()
-	n.world.log("%s: now is %v", n.name, n.world.now)
-	return n.world.now
+	now := n.world.now + n.world.skew[n.name]
+	n.world.log("%s: now is %v", n.name, now)
+	return now
 }
 
 // Acquire waits until the lease is free, then takes it.
