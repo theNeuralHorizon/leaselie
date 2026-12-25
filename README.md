@@ -37,12 +37,13 @@ Two clients each add 10 to a balance of 100. If both report success it must be 1
 |---|---|
 | takes the lease, then reads and writes | loses a deposit |
 | also checks the expiry just before writing | loses a deposit |
-| also sends its fencing token with the write | loses a deposit |
+| renews the lease just before writing | loses a deposit |
+| takes the lease and sends its fencing token with the write | loses a deposit |
 | sends its fencing token with the read and the write | holds in all 100 schedules |
 | fences both with a timestamp from its own clock | loses a deposit, but only when a clock jumps |
 | makes that timestamp unique to the client | holds in all 99 schedules |
 
-The third row is easy to miss. The store can only reject an old token after it has seen a
+The fourth row is easy to miss. The store can only reject an old token after it has seen a
 newer one, and a plain read does not show it one:
 
 ```
@@ -59,7 +60,7 @@ balance is 110, want 120
   B: release account, token 2
 ```
 
-The fifth row passes every schedule where the clocks agree. It breaks when the second holder's
+The sixth row passes every schedule where the clocks agree. It breaks when the second holder's
 clock is set back and reads the same time the first one saw. Both then carry the same token, and
 the store cannot tell them apart:
 
@@ -94,7 +95,8 @@ go test -v ./...
 - The only clock jump is one client's clock going back by exactly the length of the pause. Forward
   jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
-- `Acquire` always waits. There is no try-lock, renewal or lost reply.
+- `Acquire` always waits. There is no try-lock or lost reply, and `Renew` never runs in the
+  background.
 - Clients must be written against `Node`. There is no adapter for Redis, etcd or a real store.
 
 ## prior work

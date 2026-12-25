@@ -15,6 +15,9 @@ import (
 // ErrStale means the store has already seen a newer token for the key.
 var ErrStale = errors.New("stale token")
 
+// ErrLost means the lease expired, was released or belongs to someone else.
+var ErrLost = errors.New("lease lost")
+
 // Lease is exclusive until Expires, unless its holder is paused and keeps
 // acting on it. A later lease always has a higher Token.
 type Lease struct {
@@ -56,6 +59,17 @@ func (w *world) acquire(name string, ttl time.Duration) Lease {
 	lease := Lease{Name: name, Token: w.tokens, Expires: w.now + ttl}
 	w.leases[name] = lease
 	return lease
+}
+
+// renew extends a lease that is still held. The token stays the same.
+func (w *world) renew(lease Lease, ttl time.Duration) (Lease, error) {
+	held, ok := w.leases[lease.Name]
+	if !ok || held.Token != lease.Token || w.now >= held.Expires {
+		return Lease{}, fmt.Errorf("%s, token %d: %w", lease.Name, lease.Token, ErrLost)
+	}
+	held.Expires = w.now + ttl
+	w.leases[lease.Name] = held
+	return held, nil
 }
 
 // release ignores a lease that someone else has replaced.
