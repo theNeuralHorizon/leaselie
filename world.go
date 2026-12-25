@@ -1,7 +1,8 @@
 // Package leaselie finds code that trusts a lease after it has expired.
 //
 // It runs two clients against a simulated lease service and store, pauses one
-// of them at every step for longer than its lease, and checks the result.
+// of them at every step for longer than its lease, and checks the result. It
+// then does it all again with the other client's clock set back.
 package leaselie
 
 import (
@@ -19,13 +20,14 @@ var ErrStale = errors.New("stale token")
 type Lease struct {
 	Name    string
 	Token   uint64
-	Expires time.Duration // on the clock that Node.Now reads
+	Expires time.Duration // on the lease service's clock, which Node.Now may not match
 }
 
 // world is the lease service, the store and the clock. Only one client runs at
 // a time, so it needs no lock.
 type world struct {
-	now    time.Duration
+	now    time.Duration            // the lease service's clock
+	skew   map[string]time.Duration // how far each client's clock is from now
 	tokens uint64
 	leases map[string]Lease
 	values map[string]string
@@ -38,7 +40,7 @@ func newWorld(start map[string]string) *world {
 	if values == nil {
 		values = map[string]string{}
 	}
-	return &world{leases: map[string]Lease{}, values: values, seen: map[string]uint64{}}
+	return &world{skew: map[string]time.Duration{}, leases: map[string]Lease{}, values: values, seen: map[string]uint64{}}
 }
 
 func (w *world) log(format string, args ...any) {

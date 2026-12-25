@@ -45,33 +45,48 @@ type Result struct{ Schedules int }
 // If the slow client has to wait for a lease the other holds, the clock moves
 // to that lease's expiry, so the other client has then overrun its lease too.
 //
+// Then it runs them all again with one clock jump: when the pause ends the
+// slow client's lease, the other client's clock is set back by as much as the
+// pause moved time, so it does not notice that any passed. These runs come
+// second, so a failure with no jump in its trace needed only the pause.
+//
 // It returns a *Failure for the first schedule that breaks the check.
 func Explore(start map[string]string, a, b Client, check Check) (Result, error) {
 	var res Result
 	clients := [2]Client{a, b}
-	for slow := range clients {
-		for before, more := 0, true; more; before++ {
-			for during := 0; ; during++ {
-				s := schedule{slow: slow, before: before, during: during}
-				end, err := s.run(start, clients, check)
-				if err != nil {
-					return res, err
-				}
-				res.Schedules++
-				more = !end.slowDone
-				if end.otherDone {
-					break
-				}
+	for _, setBack := range []bool{false, true} {
+		for slow := range clients {
+			if err := res.explore(start, clients, schedule{slow: slow, setBack: setBack}, check); err != nil {
+				return res, err
 			}
 		}
 	}
 	return res, nil
 }
 
+// explore tries s with every pause point and every length of the other's turn.
+func (res *Result) explore(start map[string]string, clients [2]Client, s schedule, check Check) error {
+	for more := true; more; s.before++ {
+		for s.during = 0; ; s.during++ {
+			end, err := s.run(start, clients, check)
+			if err != nil {
+				return err
+			}
+			res.Schedules++
+			more = !end.slowDone
+			if end.otherDone {
+				break
+			}
+		}
+	}
+	return nil
+}
+
 type schedule struct {
-	slow   int // index of the client that is paused
-	before int // steps it takes before the pause
-	during int // steps the other client takes during the pause
+	slow    int  // index of the client that is paused
+	before  int  // steps it takes before the pause
+	during  int  // steps the other client takes during the pause
+	setBack bool // whether the other client's clock misses the pause
 }
 
 // reached says which clients had already finished when the pause ended.
@@ -90,8 +105,13 @@ func (s schedule) run(values map[string]string, clients [2]Client, check Check) 
 	advance(slow, s.before)
 	end := reached{slowDone: slow.done}
 	if !slow.done {
+		began := w.now
 		w.expireAll()
 		w.log("%s: paused until %v", names[s.slow], w.now)
+		if passed := w.now - began; s.setBack && passed > 0 {
+			w.skew[names[1-s.slow]] = -passed
+			w.log("%s: clock set back %v", names[1-s.slow], passed)
+		}
 	}
 	advance(other, s.during)
 	end.otherDone = other.done
