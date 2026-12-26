@@ -29,6 +29,10 @@ _, err := leaselie.Explore(start, deposit, deposit, func(o leaselie.Outcome) err
 })
 ```
 
+A check that counts successes holds trivially for a client that never succeeds. So `Explore`
+returns `ErrNeverSucceeded` in that case, and `Result.Succeeded` says in how many schedules each
+client succeeded.
+
 ## what it found
 
 Two clients each add 10 to a balance of 100. If both report success it must be 120.
