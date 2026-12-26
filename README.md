@@ -29,6 +29,11 @@ _, err := leaselie.Explore(start, deposit, deposit, func(o leaselie.Outcome) err
 })
 ```
 
+A client must do the same thing each time it gets the same answers, so it must not depend on the
+real clock, random numbers or variables it keeps between runs. When `Explore` sees it do something
+else, it returns `ErrNondeterministic`. It can only see this where two schedules give the same
+answers.
+
 A check that counts successes holds trivially for a client that never succeeds. So `Explore`
 returns `ErrNeverSucceeded` in that case, and `Result.Succeeded` says in how many schedules each
 client succeeded.

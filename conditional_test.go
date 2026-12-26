@@ -58,7 +58,7 @@ func TestWriteIf(t *testing.T) {
 				}
 				return nil
 			}
-			r := start("A", newWorld(map[string]string{"k": "same"}), client)
+			r := start("A", newWorld(map[string]string{"k": "same"}), client, &behaviour{})
 			defer r.stop()
 			if advance(r, MaxSteps); !r.done || r.err != nil {
 				t.Fatal(r.done, r.err)
