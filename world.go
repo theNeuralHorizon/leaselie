@@ -18,6 +18,9 @@ var ErrStale = errors.New("stale token")
 // ErrLost means the lease expired, was released or belongs to someone else.
 var ErrLost = errors.New("lease lost")
 
+// ErrConflict means the value changed after the version was read.
+var ErrConflict = errors.New("version conflict")
+
 // Lease is exclusive until Expires, unless its holder is paused and keeps
 // acting on it. A later lease always has a higher Token.
 type Lease struct {
@@ -35,6 +38,7 @@ type world struct {
 	leases map[string]Lease
 	values map[string]string
 	seen   map[string]uint64 // highest token used on each key
+	writes map[string]uint64 // how many times each key was written: its version
 	trace  []string
 }
 
@@ -43,7 +47,7 @@ func newWorld(start map[string]string) *world {
 	if values == nil {
 		values = map[string]string{}
 	}
-	return &world{skew: map[string]time.Duration{}, leases: map[string]Lease{}, values: values, seen: map[string]uint64{}}
+	return &world{skew: map[string]time.Duration{}, leases: map[string]Lease{}, values: values, seen: map[string]uint64{}, writes: map[string]uint64{}}
 }
 
 func (w *world) log(format string, args ...any) {
@@ -84,6 +88,12 @@ func (w *world) expireAll() {
 	for _, lease := range w.leases {
 		w.now = max(w.now, lease.Expires)
 	}
+}
+
+// store sets the value and gives the key a new version.
+func (w *world) store(key, value string) {
+	w.values[key] = value
+	w.writes[key]++
 }
 
 // fence records the token, or rejects it when a newer one was used on the key.
