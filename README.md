@@ -33,6 +33,13 @@ A check that counts successes holds trivially for a client that never succeeds. 
 returns `ErrNeverSucceeded` in that case, and `Result.Succeeded` says in how many schedules each
 client succeeded.
 
+## without a lease
+
+If your store can write only when a value is unchanged, such as `UPDATE ... WHERE version = ?`,
+model that with `ReadVersion` and `WriteIf`. `WriteIf` returns `ErrConflict` if the key was written
+in between. In the tests, two deposits that retry on a conflict hold in every schedule with no
+lease at all.
+
 ## what it found
 
 Two clients each add 10 to a balance of 100. If both report success it must be 120.

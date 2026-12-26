@@ -1,6 +1,7 @@
 package leaselie
 
 import (
+	"fmt"
 	"iter"
 	"time"
 )
@@ -73,8 +74,31 @@ func (n *Node) Read(key string) string {
 // Write stores the value without checking who holds the lease.
 func (n *Node) Write(key, value string) {
 	n.step()
-	n.world.values[key] = value
+	n.world.store(key, value)
 	n.world.log("%s: write %s = %q", n.name, key, value)
+}
+
+// ReadVersion is Read, and also returns the version of the value, which changes
+// with every write to the key.
+func (n *Node) ReadVersion(key string) (string, uint64) {
+	n.step()
+	value, version := n.world.values[key], n.world.writes[key]
+	n.world.log("%s: read %s = %q at version %d", n.name, key, value, version)
+	return value, version
+}
+
+// WriteIf stores the value only if the key is still at the given version, and
+// otherwise returns ErrConflict. It needs no lease and does not look at tokens.
+func (n *Node) WriteIf(key, value string, version uint64) error {
+	n.step()
+	if current := n.world.writes[key]; current != version {
+		err := fmt.Errorf("%s: version %d, not %d: %w", key, current, version, ErrConflict)
+		n.world.log("%s: write rejected, %v", n.name, err)
+		return err
+	}
+	n.world.store(key, value)
+	n.world.log("%s: write %s = %q over version %d", n.name, key, value, version)
+	return nil
 }
 
 // ReadFenced is Read, but the store remembers the token and from then on
@@ -98,7 +122,7 @@ func (n *Node) WriteFenced(key, value string, token uint64) error {
 		n.world.log("%s: write rejected, %v", n.name, err)
 		return err
 	}
-	n.world.values[key] = value
+	n.world.store(key, value)
 	n.world.log("%s: write %s = %q with token %d", n.name, key, value, token)
 	return nil
 }
