@@ -63,10 +63,11 @@ type Result struct {
 func Explore(start map[string]string, a, b Client, check Check) (Result, error) {
 	var res Result
 	clients := [2]Client{a, b}
+	past := [2]*behaviour{{}, {}}
 	var lastErrs [2]error
 	for _, setBack := range []bool{false, true} {
 		for slow := range clients {
-			if err := res.explore(start, clients, schedule{slow: slow, setBack: setBack}, check, &lastErrs); err != nil {
+			if err := res.explore(start, clients, schedule{slow: slow, setBack: setBack}, check, &lastErrs, past); err != nil {
 				return res, err
 			}
 		}
@@ -80,10 +81,10 @@ func Explore(start map[string]string, a, b Client, check Check) (Result, error) 
 }
 
 // explore tries s with every pause point and every length of the other's turn.
-func (res *Result) explore(start map[string]string, clients [2]Client, s schedule, check Check, lastErrs *[2]error) error {
+func (res *Result) explore(start map[string]string, clients [2]Client, s schedule, check Check, lastErrs *[2]error, past [2]*behaviour) error {
 	for more := true; more; s.before++ {
 		for s.during = 0; ; s.during++ {
-			end, err := s.run(start, clients, check)
+			end, err := s.run(start, clients, check, past)
 			if err != nil {
 				return err
 			}
@@ -118,12 +119,12 @@ type reached struct {
 	errs                [2]error
 }
 
-func (s schedule) run(values map[string]string, clients [2]Client, check Check) (reached, error) {
+func (s schedule) run(values map[string]string, clients [2]Client, check Check, past [2]*behaviour) (reached, error) {
 	w := newWorld(values)
 	names := [2]string{"A", "B"}
 	var runners [2]*runner
 	for i, c := range clients {
-		runners[i] = start(names[i], w, c)
+		runners[i] = start(names[i], w, c, past[i])
 		defer runners[i].stop()
 	}
 	slow, other := runners[s.slow], runners[1-s.slow]
@@ -147,6 +148,13 @@ func (s schedule) run(values map[string]string, clients [2]Client, check Check) 
 	for _, r := range []*runner{slow, other} {
 		if advance(r, MaxSteps); !r.done {
 			return end, ErrTooManySteps
+		}
+	}
+
+	// Said before the check: a failure that cannot be replayed proves nothing.
+	for i, r := range runners {
+		if r.node.changed {
+			return end, fmt.Errorf("client %s: %w", names[i], ErrNondeterministic)
 		}
 	}
 

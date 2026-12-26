@@ -16,6 +16,9 @@ type Node struct {
 	name  string
 	world *world
 	yield func(struct{}) bool
+
+	past    *behaviour // where this run is in the client's recorded behaviour
+	changed bool       // whether it did something else than in an earlier run
 }
 
 // aborted unwinds a client that Explore has given up on.
@@ -31,6 +34,7 @@ func (n *Node) step() {
 func (n *Node) Now() time.Duration {
 	n.step()
 	now := n.world.now + n.world.skew[n.name]
+	n.observe("now", fmt.Sprint(now))
 	n.world.log("%s: now is %v", n.name, now)
 	return now
 }
@@ -39,6 +43,7 @@ func (n *Node) Now() time.Duration {
 func (n *Node) Acquire(name string, ttl time.Duration) Lease {
 	n.step()
 	lease := n.world.acquire(name, ttl)
+	n.observe(fmt.Sprintf("acquire %q %v", name, ttl), fmt.Sprint(lease.Token, lease.Expires))
 	n.world.log("%s: acquire %s at %v, token %d", n.name, name, n.world.now, lease.Token)
 	return lease
 }
@@ -48,6 +53,7 @@ func (n *Node) Acquire(name string, ttl time.Duration) Lease {
 func (n *Node) Renew(lease Lease, ttl time.Duration) (Lease, error) {
 	n.step()
 	renewed, err := n.world.renew(lease, ttl)
+	n.observe(fmt.Sprintf("renew %q %d %v", lease.Name, lease.Token, ttl), fmt.Sprint(renewed.Expires, err))
 	if err != nil {
 		n.world.log("%s: renewal rejected, %v", n.name, err)
 		return Lease{}, err
@@ -60,6 +66,7 @@ func (n *Node) Renew(lease Lease, ttl time.Duration) (Lease, error) {
 func (n *Node) Release(lease Lease) {
 	n.step()
 	n.world.release(lease)
+	n.observe(fmt.Sprintf("release %q %d", lease.Name, lease.Token), "")
 	n.world.log("%s: release %s, token %d", n.name, lease.Name, lease.Token)
 }
 
@@ -67,6 +74,7 @@ func (n *Node) Release(lease Lease) {
 func (n *Node) Read(key string) string {
 	n.step()
 	value := n.world.values[key]
+	n.observe(fmt.Sprintf("read %q", key), value)
 	n.world.log("%s: read %s = %q", n.name, key, value)
 	return value
 }
@@ -75,6 +83,7 @@ func (n *Node) Read(key string) string {
 func (n *Node) Write(key, value string) {
 	n.step()
 	n.world.store(key, value)
+	n.observe(fmt.Sprintf("write %q %q", key, value), "")
 	n.world.log("%s: write %s = %q", n.name, key, value)
 }
 
@@ -83,6 +92,7 @@ func (n *Node) Write(key, value string) {
 func (n *Node) ReadVersion(key string) (string, uint64) {
 	n.step()
 	value, version := n.world.values[key], n.world.writes[key]
+	n.observe(fmt.Sprintf("read version %q", key), fmt.Sprintf("%q %d", value, version))
 	n.world.log("%s: read %s = %q at version %d", n.name, key, value, version)
 	return value, version
 }
@@ -91,12 +101,15 @@ func (n *Node) ReadVersion(key string) (string, uint64) {
 // otherwise returns ErrConflict. It needs no lease and does not look at tokens.
 func (n *Node) WriteIf(key, value string, version uint64) error {
 	n.step()
+	action := fmt.Sprintf("write %q %q if %d", key, value, version)
 	if current := n.world.writes[key]; current != version {
 		err := fmt.Errorf("%s: version %d, not %d: %w", key, current, version, ErrConflict)
+		n.observe(action, err.Error())
 		n.world.log("%s: write rejected, %v", n.name, err)
 		return err
 	}
 	n.world.store(key, value)
+	n.observe(action, "")
 	n.world.log("%s: write %s = %q over version %d", n.name, key, value, version)
 	return nil
 }
@@ -105,11 +118,14 @@ func (n *Node) WriteIf(key, value string, version uint64) error {
 // rejects older ones for this key. It returns ErrStale if token is too old.
 func (n *Node) ReadFenced(key string, token uint64) (string, error) {
 	n.step()
+	action := fmt.Sprintf("read %q with %d", key, token)
 	if err := n.world.fence(key, token); err != nil {
+		n.observe(action, "rejected "+err.Error())
 		n.world.log("%s: read rejected, %v", n.name, err)
 		return "", err
 	}
 	value := n.world.values[key]
+	n.observe(action, "read "+value)
 	n.world.log("%s: read %s = %q with token %d", n.name, key, value, token)
 	return value, nil
 }
@@ -118,33 +134,44 @@ func (n *Node) ReadFenced(key string, token uint64) (string, error) {
 // has seen a newer token for this key.
 func (n *Node) WriteFenced(key, value string, token uint64) error {
 	n.step()
+	action := fmt.Sprintf("write %q %q with %d", key, value, token)
 	if err := n.world.fence(key, token); err != nil {
+		n.observe(action, err.Error())
 		n.world.log("%s: write rejected, %v", n.name, err)
 		return err
 	}
 	n.world.store(key, value)
+	n.observe(action, "")
 	n.world.log("%s: write %s = %q with token %d", n.name, key, value, token)
 	return nil
 }
 
 // runner drives one client a step at a time.
 type runner struct {
+	node *Node
 	next func() (struct{}, bool)
 	stop func()
 	done bool
 	err  error
 }
 
-// start runs the client up to, but not including, its first step.
-func start(name string, w *world, client Client) *runner {
-	r := &runner{}
+// start runs the client up to, but not including, its first step. past is what
+// the client has done in earlier schedules.
+func start(name string, w *world, client Client, past *behaviour) *runner {
+	r := &runner{node: &Node{name: name, world: w, past: past}}
 	r.next, r.stop = iter.Pull(func(yield func(struct{}) bool) {
 		defer func() {
 			if p := recover(); p != nil && p != (aborted{}) {
 				panic(p)
 			}
 		}()
-		r.err = client(&Node{name: name, world: w, yield: yield})
+		r.node.yield = yield
+		r.err = client(r.node)
+		returned := "return"
+		if r.err != nil {
+			returned = "return an error"
+		}
+		r.node.observe(returned, "")
 	})
 	r.step()
 	return r
