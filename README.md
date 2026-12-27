@@ -65,6 +65,19 @@ paying it into the other, although no pause can break it.
 tell which. In the tests, a deposit that retries pays twice and one that assumes success pays
 nothing. One that writes its own id next to the balance, and looks for it before retrying, holds.
 
+## real code
+
+Code that reaches the outside world through an interface can run on a `Node` unchanged.
+[examples/redislock](examples/redislock) does that with [redislock](https://github.com/bsm/redislock),
+a Redis lock for Go. A deposit takes the lock and extends it just before writing, and still loses
+money, because the pause can come after the extension. The same failure is then replayed against an
+in-process Redis that runs the library's own scripts. Making the database refuse a write based on an
+old read fixes it, in every schedule with up to two pauses.
+
+This is not a bug in redislock. A lock that expires cannot protect a store that never checks it.
+
+The code must run in one goroutine and must not wait on the real clock.
+
 ## what it found
 
 Two clients each add 10 to a balance of 100. If both report success it must be 120.
@@ -133,7 +146,8 @@ go test -v ./...
   jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
 - `Renew` never runs in the background, and no time passes between two calls to `TryAcquire`.
-- Clients must be written against `Node`. There is no adapter for Redis, etcd or a real store.
+- Code that uses Redis, etcd or a real store needs a small adapter to run on a `Node`. The one in the
+  example covers the redislock calls it uses, for one key per lock.
 
 ## prior work
 
