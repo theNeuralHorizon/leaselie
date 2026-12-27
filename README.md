@@ -78,6 +78,13 @@ This is not a bug in redislock. A lock that expires cannot protect a store that 
 
 The code must run in one goroutine and must not wait on the real clock.
 
+## examples
+
+[examples_test.go](examples_test.go) has two more, each broken and then fixed:
+
+- a job queue that must send an email exactly once, even if a worker dies or a reply is lost
+- two servers taking turns as leader, where the old one must not overwrite the new one's work
+
 ## what it found
 
 Two clients each add 10 to a balance of 100. If both report success it must be 120.
