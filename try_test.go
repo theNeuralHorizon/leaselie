@@ -35,7 +35,7 @@ func TestTryAcquire(t *testing.T) {
 	}
 	r := start("A", newWorld(nil), client, &behaviour{})
 	defer r.stop()
-	if advance(r, MaxSteps); !r.done || r.err != nil {
+	if advance([2]*runner{r}, 0, MaxSteps); !r.done || r.err != nil {
 		t.Fatal(r.done, r.err)
 	}
 }

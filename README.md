@@ -103,7 +103,7 @@ real waiting, and the same code always gives the same result.
 | a client dies half way | `leaselie.WithCrashes()` |
 | a reply is lost, so the client cannot tell if the call worked | `leaselie.WithLostReplies()` |
 
-It also works for code with no lock that writes only if a value is unchanged, for code that calls from
+It also works for code that renews its lock in the background, for code with no lock that writes only if a value is unchanged, for code that calls from
 other goroutines, and one move at a time by hand. The [guide](docs/guide.md) covers these, the rules a
 client must follow, and which common fixes hold.
 
@@ -120,7 +120,9 @@ client must follow, and which common fixes hold.
 - The only clock jump is one client's clock going back by exactly the length of the pause. Forward
   jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
-- `Renew` never runs in the background, and no time passes between two calls to `TryAcquire`.
+- Background renewals fail only when the client pauses, and `Lost` always knows the truth. Real code
+  hears about a lost lease late, so a pass does not cover acting on old news.
+- No time passes between two calls to `TryAcquire`.
 - Code that uses Redis, etcd or a real store needs a small adapter to run on a `Node`. The ones in the
   examples cover only the calls they use, for one key per lock and one Redis server.
 

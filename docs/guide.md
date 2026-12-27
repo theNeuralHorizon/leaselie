@@ -13,6 +13,36 @@ A check that counts successes holds trivially for a client that never succeeds. 
 returns `ErrNeverSucceeded` in that case, and `Result.Succeeded` says in how many schedules each
 client succeeded.
 
+## renewing in the background
+
+Many lock libraries keep a lease alive with a timer while you work. `KeepAlive` does the same:
+
+```go
+lease := n.Acquire("account", 10*time.Second)
+renewal := n.KeepAlive(lease, 10*time.Second)
+defer renewal.Stop()
+```
+
+While the client runs, the lease does not end and `Acquire` makes the other client wait. A pause
+stops the renewals too, because they are part of the same process. So the lease can still end, and the
+client wakes up without knowing. `renewal.Lost()` asks, but the client can be paused right after the
+answer. In the tests:
+
+| the deposit | result |
+|---|---|
+| renews in the background | loses a deposit |
+| also asks `Lost` just before writing | loses a deposit |
+| also sends its fencing token with the write | loses a deposit |
+| sends its fencing token with the read and the write | holds, also with two pauses, crashes and lost replies |
+
+Renewal makes it rarer to lose a lease. It does not make it safe to act as if you cannot.
+
+The renewal starts one step after `Acquire`. If the other client asks for the lease in between, it
+waits for the lease to run out, as it does for any lease that nobody renews.
+
+If each client waits for a lease that the other keeps alive, `Explore` returns a failure with
+`ErrDeadlock` and the steps that led there.
+
 ## without a lease
 
 If your store can write only when a value is unchanged, such as `UPDATE ... WHERE version = ?`,

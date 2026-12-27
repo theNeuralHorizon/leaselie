@@ -39,6 +39,7 @@ type world struct {
 	skew   map[string]time.Duration // how far each client's clock is from now
 	tokens uint64
 	leases map[string]Lease
+	kept   map[string]kept // the leases that are renewed in the background
 	values map[string]string
 	seen   map[string]uint64 // highest token used on each key
 	writes map[string]uint64 // how many times each key was written: its version
@@ -50,7 +51,7 @@ func newWorld(start map[string]string) *world {
 	if values == nil {
 		values = map[string]string{}
 	}
-	return &world{skew: map[string]time.Duration{}, leases: map[string]Lease{}, values: values, seen: map[string]uint64{}, writes: map[string]uint64{}}
+	return &world{skew: map[string]time.Duration{}, leases: map[string]Lease{}, kept: map[string]kept{}, values: values, seen: map[string]uint64{}, writes: map[string]uint64{}}
 }
 
 func (w *world) log(format string, args ...any) {
@@ -60,7 +61,7 @@ func (w *world) log(format string, args ...any) {
 // acquire waits for the current lease to expire if it was not released.
 func (w *world) acquire(name string, ttl time.Duration) Lease {
 	if held, ok := w.leases[name]; ok {
-		w.now = max(w.now, held.Expires)
+		w.moveTo(held.Expires)
 	}
 	return w.grant(name, ttl)
 }
@@ -82,10 +83,10 @@ func (w *world) grant(name string, ttl time.Duration) Lease {
 
 // renew extends a lease that is still held. The token stays the same.
 func (w *world) renew(lease Lease, ttl time.Duration) (Lease, error) {
-	held, ok := w.leases[lease.Name]
-	if !ok || held.Token != lease.Token || w.now >= held.Expires {
+	if !w.holds(lease) {
 		return Lease{}, fmt.Errorf("%s, token %d: %w", lease.Name, lease.Token, ErrLost)
 	}
+	held := w.leases[lease.Name]
 	held.Expires = w.now + ttl
 	w.leases[lease.Name] = held
 	return held, nil
@@ -95,14 +96,18 @@ func (w *world) renew(lease Lease, ttl time.Duration) (Lease, error) {
 func (w *world) release(lease Lease) {
 	if w.leases[lease.Name].Token == lease.Token {
 		delete(w.leases, lease.Name)
+		delete(w.kept, lease.Name)
 	}
 }
 
-// expireAll moves the clock to the moment the last lease runs out.
+// expireAll moves the clock to the moment the last lease runs out, or would if
+// it were not renewed.
 func (w *world) expireAll() {
+	end := w.now
 	for _, lease := range w.leases {
-		w.now = max(w.now, lease.Expires)
+		end = max(end, lease.Expires)
 	}
+	w.moveTo(end)
 }
 
 // store sets the value and gives the key a new version.

@@ -81,13 +81,15 @@ func WithCrashes() Option {
 //
 // If the slow client has to wait for a lease the other holds, the clock moves
 // to that lease's expiry, so the other client has then overrun its lease too.
+// If the other client keeps the lease alive, it runs until it stops doing so.
 //
 // Then it runs them all again with one clock jump: when the pause ends the
 // slow client's lease, the other client's clock is set back by as much as the
 // pause moved time, so it does not notice that any passed. These runs come
 // second, so a failure with no jump in its trace needed only the pause.
 //
-// It returns a *Failure for the first schedule that breaks the check. If the
+// It returns a *Failure for the first schedule that breaks the check, or in which
+// the clients wait for each other for ever. If the
 // check always holds but a client never once succeeds, it returns
 // ErrNeverSucceeded wrapping that client's last error.
 func Explore(start map[string]string, a, b Client, check Check, opts ...Option) (Result, error) {
@@ -193,7 +195,9 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 		}
 		i := s.client(turn)
 		resume(w, i, &paused)
-		advance(runners[i], steps)
+		if err := advance(runners, i, steps); err != nil {
+			return done, e.stuck(w, runners, err)
+		}
 		done = append(done, runners[i].done)
 		if turn == final || runners[i].done {
 			continue
@@ -213,7 +217,10 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 			continue
 		}
 		resume(w, i, &paused)
-		if advance(runners[i], MaxSteps); !runners[i].done {
+		if err := advance(runners, i, MaxSteps); err != nil {
+			return done, e.stuck(w, runners, err)
+		}
+		if !runners[i].done {
 			return done, ErrTooManySteps
 		}
 	}
@@ -230,6 +237,7 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 // that is still running.
 func pause(w *world, i int, setBack, crashed bool) {
 	began, other := w.now, names[1-i]
+	w.stopRenewing(names[i])
 	w.expireAll()
 	if crashed {
 		w.log("%s: crashes, and every lease has ended by %v", names[i], w.now)
@@ -252,10 +260,8 @@ func resume(w *world, i int, paused *[2]bool) {
 // judge checks and counts a schedule that has ended.
 func (e *explorer) judge(w *world, runners [2]*runner) error {
 	// Said before the check: a failure that cannot be replayed proves nothing.
-	for i, r := range runners {
-		if r.node.changed {
-			return fmt.Errorf("client %s: %w", names[i], ErrNondeterministic)
-		}
+	if err := changed(runners); err != nil {
+		return err
 	}
 
 	out := Outcome{Values: maps.Clone(w.values), Errs: [2]error{runners[0].err, runners[1].err}}
@@ -273,9 +279,44 @@ func (e *explorer) judge(w *world, runners [2]*runner) error {
 	return nil
 }
 
-// advance runs up to n steps, stopping early if the client returns.
-func advance(r *runner, n int) {
-	for i := 0; i < n && !r.done; i++ {
-		r.step()
+func changed(runners [2]*runner) error {
+	for i, r := range runners {
+		if r.node.changed {
+			return fmt.Errorf("client %s: %w", names[i], ErrNondeterministic)
+		}
 	}
+	return nil
+}
+
+// stuck reports a schedule that did not end. Only a deadlock breaks a promise.
+func (e *explorer) stuck(w *world, runners [2]*runner, err error) error {
+	if err := changed(runners); err != nil {
+		return err
+	}
+	if errors.Is(err, ErrTooManySteps) {
+		return err
+	}
+	return &Failure{Trace: w.trace, Err: err}
+}
+
+// advance runs client i for up to n steps, stopping early if it returns. While
+// it waits for a lease that the other client renews, the other one runs.
+func advance(runners [2]*runner, i, n int) error {
+	r, other := runners[i], runners[1-i]
+	for taken, waited := 0, 0; taken < n && !r.done; {
+		if r.step(); !r.node.waiting {
+			taken++
+			continue
+		}
+		if waited++; waited > MaxSteps {
+			return ErrTooManySteps
+		}
+		if other.done {
+			return ErrDeadlock
+		}
+		if other.step(); other.node.waiting {
+			return ErrDeadlock
+		}
+	}
+	return nil
 }
