@@ -76,6 +76,15 @@ old read fixes it, in every schedule with up to two pauses.
 
 This is not a bug in redislock. A lock that expires cannot protect a store that never checks it.
 
+[examples/redsync](examples/redsync) runs [redsync](https://github.com/go-redsync/redsync), which makes
+each call in a new goroutine. One client reads a balance twice, extends the lock to be sure nobody
+else had it, and prints both. With redsync's defaults that holds in every schedule with up to two
+pauses. With its `WithSetNXOnExtend` option it does not: the lock can expire, someone else can take
+it, change the balance and give it back, and the extension still reports success. That is how the
+option is meant to work, since it sets the key again if it is gone. But it means that a successful
+extension no longer says that you had the lock all along. The same thing is then shown on three
+in-process Redis servers running redsync's own scripts.
+
 If the code makes its calls from other goroutines, wrap it with `leaselie.Concurrent`. It must still
 wait for one call before making the next, and must not wait on the real clock.
 
@@ -154,8 +163,8 @@ go test -v ./...
   jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
 - `Renew` never runs in the background, and no time passes between two calls to `TryAcquire`.
-- Code that uses Redis, etcd or a real store needs a small adapter to run on a `Node`. The one in the
-  example covers the redislock calls it uses, for one key per lock.
+- Code that uses Redis, etcd or a real store needs a small adapter to run on a `Node`. The ones in the
+  examples cover only the calls they use, for one key per lock and one Redis server.
 
 ## prior work
 
