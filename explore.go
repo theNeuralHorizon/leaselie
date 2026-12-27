@@ -17,7 +17,11 @@ var ErrTooManySteps = errors.New("client took too many steps")
 // check that counts its successes had nothing to hold it to.
 var ErrNeverSucceeded = errors.New("client never succeeded")
 
-// Outcome is the state after both clients returned.
+// ErrCrashed is what Outcome.Errs holds for a client that Explore crashed. Any
+// writes it had already made are still there.
+var ErrCrashed = errors.New("client crashed")
+
+// Outcome is the state after both clients returned or crashed.
 type Outcome struct {
 	Values map[string]string
 	Errs   [2]error // what each client returned
@@ -47,7 +51,10 @@ type Result struct {
 // Option changes which schedules Explore runs.
 type Option func(*options)
 
-type options struct{ pauses int }
+type options struct {
+	pauses  int
+	crashes bool
+}
 
 // WithPauses allows up to n pauses in a schedule instead of one. The clients
 // take turns, and each turn but the last ends with a pause. The number of
@@ -57,6 +64,12 @@ func WithPauses(n int) Option {
 		panic("leaselie: WithPauses needs at least 1")
 	}
 	return func(o *options) { o.pauses = n }
+}
+
+// WithCrashes adds schedules in which the last client to be paused never comes
+// back: it stops for good before some step, and the other client finishes.
+func WithCrashes() Option {
+	return func(o *options) { o.crashes = true }
 }
 
 // Explore runs clients a and b from the start values under every schedule with
@@ -82,14 +95,12 @@ func Explore(start map[string]string, a, b Client, check Check, opts ...Option) 
 		opt(&o)
 	}
 	e := &explorer{start: start, clients: [2]Client{a, b}, check: check, past: [2]*behaviour{{}, {}}}
-	for pauses := 1; pauses <= o.pauses; pauses++ {
-		for _, setBack := range []bool{false, true} {
-			for first := range e.clients {
-				s := schedule{first: first, turns: make([]int, pauses+1), setBack: setBack}
-				if _, err := e.explore(s, 0); err != nil {
-					return e.res, err
-				}
-			}
+	if err := e.exploreAll(o.pauses, schedule{}); err != nil {
+		return e.res, err
+	}
+	if o.crashes {
+		if err := e.exploreAll(o.pauses, schedule{crash: true}); err != nil {
+			return e.res, err
 		}
 	}
 	for i, name := range names {
@@ -112,6 +123,22 @@ type explorer struct {
 	lastErrs [2]error
 }
 
+// exploreAll tries s with up to the given number of pauses, the clocks agreeing
+// or not, and each client going first.
+func (e *explorer) exploreAll(pauses int, s schedule) error {
+	for n := 1; n <= pauses; n++ {
+		for _, s.setBack = range []bool{false, true} {
+			for s.first = range e.clients {
+				s.turns = make([]int, n+1)
+				if _, err := e.explore(s, 0); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // schedule says who runs when. The clients take turns, starting with first,
 // and are paused at the end of every turn but the last. Then the client whose
 // turn is next finishes, and the other one after it.
@@ -119,6 +146,7 @@ type schedule struct {
 	first   int
 	turns   []int // steps taken in each turn
 	setBack bool  // whether the other client's clock misses each pause
+	crash   bool  // whether the last pause never ends
 }
 
 // client returns the index of the client that takes the given turn.
@@ -147,18 +175,34 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 	}
 
 	paused := [2]bool{}
+	final := len(s.turns) - 1
 	for turn, steps := range s.turns {
+		if s.crash && turn == final {
+			// Nothing interrupts the survivor any more, so one length will do.
+			done = append(done, true)
+			break
+		}
 		i := s.client(turn)
 		resume(w, i, &paused)
 		advance(runners[i], steps)
 		done = append(done, runners[i].done)
-		if turn < len(s.turns)-1 && !runners[i].done {
-			pause(w, i, s.setBack)
-			paused[i] = true
+		if turn == final || runners[i].done {
+			continue
 		}
+		if s.crash && turn == final-1 {
+			runners[i].err = ErrCrashed
+		}
+		pause(w, i, s.setBack, runners[i].err == ErrCrashed)
+		paused[i] = true
+	}
+	if s.crash && done[final-1] {
+		return done, nil // the client finished before it could crash
 	}
 	for turn := len(s.turns); turn < len(s.turns)+2; turn++ {
 		i := s.client(turn)
+		if runners[i].err == ErrCrashed {
+			continue
+		}
 		resume(w, i, &paused)
 		if advance(runners[i], MaxSteps); !runners[i].done {
 			return done, ErrTooManySteps
@@ -167,12 +211,16 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 	return done, e.judge(w, runners)
 }
 
-// pause lets every lease expire, and with setBack hides that from the client
+// pause stops client i, lets every lease expire, and with setBack hides that from the client
 // that is still running.
-func pause(w *world, i int, setBack bool) {
+func pause(w *world, i int, setBack, crashed bool) {
 	began, other := w.now, names[1-i]
 	w.expireAll()
-	w.log("%s: paused until %v", names[i], w.now)
+	if crashed {
+		w.log("%s: crashes, and every lease has ended by %v", names[i], w.now)
+	} else {
+		w.log("%s: paused until %v", names[i], w.now)
+	}
 	if passed := w.now - began; setBack && passed > 0 {
 		w.skew[other] -= passed
 		w.log("%s: clock set back %v", other, passed)
