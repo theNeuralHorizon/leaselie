@@ -17,8 +17,11 @@ type Node struct {
 	world *world
 	yield func(struct{}) bool
 
-	past    *behaviour // where this run is in the client's recorded behaviour
-	changed bool       // whether it did something else than in an earlier run
+	past *behaviour // where this run is in the client's recorded behaviour
+	lose loss       // the call that gets no reply, if any
+	sent int        // how many calls that can fail it has made
+
+	changed bool // whether it did something else than in an earlier run
 }
 
 // aborted unwinds a client that Explore has given up on.
@@ -49,16 +52,22 @@ func (n *Node) Acquire(name string, ttl time.Duration) Lease {
 }
 
 // Renew makes a lease you still hold run for ttl from now, with the same token.
-// It returns ErrLost if the lease has already ended.
+// It returns ErrLost if the lease has already ended, or ErrNoReply.
 func (n *Node) Renew(lease Lease, ttl time.Duration) (Lease, error) {
 	n.step()
-	renewed, err := n.world.renew(lease, ttl)
-	n.observe(fmt.Sprintf("renew %q %d %v", lease.Name, lease.Token, ttl), fmt.Sprint(renewed.Expires, err))
+	var renewed Lease
+	err := n.send(fmt.Sprintf("renew %q %d %v", lease.Name, lease.Token, ttl), func() (string, error) {
+		var err error
+		if renewed, err = n.world.renew(lease, ttl); err != nil {
+			n.world.log("%s: renewal rejected, %v", n.name, err)
+			return "", err
+		}
+		n.world.log("%s: renew %s until %v, token %d", n.name, lease.Name, renewed.Expires, lease.Token)
+		return fmt.Sprint(renewed.Expires), nil
+	})
 	if err != nil {
-		n.world.log("%s: renewal rejected, %v", n.name, err)
 		return Lease{}, err
 	}
-	n.world.log("%s: renew %s until %v, token %d", n.name, lease.Name, renewed.Expires, lease.Token)
 	return renewed, nil
 }
 
@@ -99,19 +108,19 @@ func (n *Node) ReadVersion(key string) (string, uint64) {
 
 // WriteIf stores the value only if the key is still at the given version, and
 // otherwise returns ErrConflict. It needs no lease and does not look at tokens.
+// It can also return ErrNoReply.
 func (n *Node) WriteIf(key, value string, version uint64) error {
 	n.step()
-	action := fmt.Sprintf("write %q %q if %d", key, value, version)
-	if current := n.world.writes[key]; current != version {
-		err := fmt.Errorf("%s: version %d, not %d: %w", key, current, version, ErrConflict)
-		n.observe(action, err.Error())
-		n.world.log("%s: write rejected, %v", n.name, err)
-		return err
-	}
-	n.world.store(key, value)
-	n.observe(action, "")
-	n.world.log("%s: write %s = %q over version %d", n.name, key, value, version)
-	return nil
+	return n.send(fmt.Sprintf("write %q %q if %d", key, value, version), func() (string, error) {
+		if current := n.world.writes[key]; current != version {
+			err := fmt.Errorf("%s: version %d, not %d: %w", key, current, version, ErrConflict)
+			n.world.log("%s: write rejected, %v", n.name, err)
+			return "", err
+		}
+		n.world.store(key, value)
+		n.world.log("%s: write %s = %q over version %d", n.name, key, value, version)
+		return "", nil
+	})
 }
 
 // ReadFenced is Read, but the store remembers the token and from then on
@@ -131,19 +140,18 @@ func (n *Node) ReadFenced(key string, token uint64) (string, error) {
 }
 
 // WriteFenced is Write, but returns ErrStale and stores nothing if the store
-// has seen a newer token for this key.
+// has seen a newer token for this key. It can also return ErrNoReply.
 func (n *Node) WriteFenced(key, value string, token uint64) error {
 	n.step()
-	action := fmt.Sprintf("write %q %q with %d", key, value, token)
-	if err := n.world.fence(key, token); err != nil {
-		n.observe(action, err.Error())
-		n.world.log("%s: write rejected, %v", n.name, err)
-		return err
-	}
-	n.world.store(key, value)
-	n.observe(action, "")
-	n.world.log("%s: write %s = %q with token %d", n.name, key, value, token)
-	return nil
+	return n.send(fmt.Sprintf("write %q %q with %d", key, value, token), func() (string, error) {
+		if err := n.world.fence(key, token); err != nil {
+			n.world.log("%s: write rejected, %v", n.name, err)
+			return "", err
+		}
+		n.world.store(key, value)
+		n.world.log("%s: write %s = %q with token %d", n.name, key, value, token)
+		return "", nil
+	})
 }
 
 // runner drives one client a step at a time.
