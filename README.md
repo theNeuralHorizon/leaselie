@@ -88,6 +88,11 @@ in-process Redis servers running redsync's own scripts.
 If the code makes its calls from other goroutines, wrap it with `leaselie.Concurrent`. It must still
 wait for one call before making the next, and must not wait on the real clock.
 
+## by hand
+
+`Explore` picks the schedules. With `leaselie.NewSim` you pick: step, pause or crash either client, or
+lose a reply, and look at the state after each move.
+
 ## examples
 
 [examples_test.go](examples_test.go) has two more, each broken and then fixed:
