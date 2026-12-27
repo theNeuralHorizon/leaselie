@@ -52,8 +52,9 @@ type Result struct {
 type Option func(*options)
 
 type options struct {
-	pauses  int
-	crashes bool
+	pauses      int
+	crashes     bool
+	lostReplies bool
 }
 
 // WithPauses allows up to n pauses in a schedule instead of one. The clients
@@ -103,6 +104,11 @@ func Explore(start map[string]string, a, b Client, check Check, opts ...Option) 
 			return e.res, err
 		}
 	}
+	if o.lostReplies {
+		if err := e.exploreLosses(o.pauses); err != nil {
+			return e.res, err
+		}
+	}
 	for i, name := range names {
 		if e.res.Succeeded[i] == 0 {
 			return e.res, fmt.Errorf("client %s: %w: %w", name, ErrNeverSucceeded, e.lastErrs[i])
@@ -121,6 +127,7 @@ type explorer struct {
 	past     [2]*behaviour
 	res      Result
 	lastErrs [2]error
+	lost     bool // whether any schedule reached the call it was to lose
 }
 
 // exploreAll tries s with up to the given number of pauses, the clocks agreeing
@@ -147,6 +154,7 @@ type schedule struct {
 	turns   []int // steps taken in each turn
 	setBack bool  // whether the other client's clock misses each pause
 	crash   bool  // whether the last pause never ends
+	lose    loss  // the call that gets no reply
 }
 
 // client returns the index of the client that takes the given turn.
@@ -174,6 +182,7 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 		defer runners[i].stop()
 	}
 
+	runners[s.lose.client].node.lose = s.lose
 	paused := [2]bool{}
 	final := len(s.turns) - 1
 	for turn, steps := range s.turns {
@@ -207,6 +216,12 @@ func (e *explorer) run(s schedule) (done []bool, err error) {
 		if advance(runners[i], MaxSteps); !runners[i].done {
 			return done, ErrTooManySteps
 		}
+	}
+	if s.lose.call > 0 {
+		if !runners[s.lose.client].node.lost() {
+			return done, nil // the same as a schedule that loses nothing
+		}
+		e.lost = true
 	}
 	return done, e.judge(w, runners)
 }
