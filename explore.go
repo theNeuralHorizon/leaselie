@@ -44,10 +44,26 @@ type Result struct {
 	Succeeded [2]int // schedules in which a, then b, returned no error
 }
 
+// Option changes which schedules Explore runs.
+type Option func(*options)
+
+type options struct{ pauses int }
+
+// WithPauses allows up to n pauses in a schedule instead of one. The clients
+// take turns, and each turn but the last ends with a pause. The number of
+// schedules grows quickly with n. It panics if n is less than 1.
+func WithPauses(n int) Option {
+	if n < 1 {
+		panic("leaselie: WithPauses needs at least 1")
+	}
+	return func(o *options) { o.pauses = n }
+}
+
 // Explore runs clients a and b from the start values under every schedule with
 // one long pause: the slow client stops before some step, every lease it holds
 // expires, the other client takes some number of steps, then the slow client
 // finishes, then the other does. Each client gets a turn as the slow one.
+// Options add more kinds of schedule after these.
 //
 // If the slow client has to wait for a lease the other holds, the clock moves
 // to that lease's expiry, so the other client has then overrun its lease too.
@@ -60,110 +76,138 @@ type Result struct {
 // It returns a *Failure for the first schedule that breaks the check. If the
 // check always holds but a client never once succeeds, it returns
 // ErrNeverSucceeded wrapping that client's last error.
-func Explore(start map[string]string, a, b Client, check Check) (Result, error) {
-	var res Result
-	clients := [2]Client{a, b}
-	past := [2]*behaviour{{}, {}}
-	var lastErrs [2]error
-	for _, setBack := range []bool{false, true} {
-		for slow := range clients {
-			if err := res.explore(start, clients, schedule{slow: slow, setBack: setBack}, check, &lastErrs, past); err != nil {
-				return res, err
-			}
-		}
+func Explore(start map[string]string, a, b Client, check Check, opts ...Option) (Result, error) {
+	o := options{pauses: 1}
+	for _, opt := range opts {
+		opt(&o)
 	}
-	for i, name := range [2]string{"A", "B"} {
-		if res.Succeeded[i] == 0 {
-			return res, fmt.Errorf("client %s: %w: %w", name, ErrNeverSucceeded, lastErrs[i])
-		}
-	}
-	return res, nil
-}
-
-// explore tries s with every pause point and every length of the other's turn.
-func (res *Result) explore(start map[string]string, clients [2]Client, s schedule, check Check, lastErrs *[2]error, past [2]*behaviour) error {
-	for more := true; more; s.before++ {
-		for s.during = 0; ; s.during++ {
-			end, err := s.run(start, clients, check, past)
-			if err != nil {
-				return err
-			}
-			res.Schedules++
-			for i, err := range end.errs {
-				if err == nil {
-					res.Succeeded[i]++
-				} else {
-					lastErrs[i] = err
+	e := &explorer{start: start, clients: [2]Client{a, b}, check: check, past: [2]*behaviour{{}, {}}}
+	for pauses := 1; pauses <= o.pauses; pauses++ {
+		for _, setBack := range []bool{false, true} {
+			for first := range e.clients {
+				s := schedule{first: first, turns: make([]int, pauses+1), setBack: setBack}
+				if _, err := e.explore(s, 0); err != nil {
+					return e.res, err
 				}
 			}
-			more = !end.slowDone
-			if end.otherDone {
-				break
-			}
 		}
 	}
-	return nil
+	for i, name := range names {
+		if e.res.Succeeded[i] == 0 {
+			return e.res, fmt.Errorf("client %s: %w: %w", name, ErrNeverSucceeded, e.lastErrs[i])
+		}
+	}
+	return e.res, nil
 }
 
+var names = [2]string{"A", "B"}
+
+// explorer is one call to Explore.
+type explorer struct {
+	start    map[string]string
+	clients  [2]Client
+	check    Check
+	past     [2]*behaviour
+	res      Result
+	lastErrs [2]error
+}
+
+// schedule says who runs when. The clients take turns, starting with first,
+// and are paused at the end of every turn but the last. Then the client whose
+// turn is next finishes, and the other one after it.
 type schedule struct {
-	slow    int  // index of the client that is paused
-	before  int  // steps it takes before the pause
-	during  int  // steps the other client takes during the pause
-	setBack bool // whether the other client's clock misses the pause
+	first   int
+	turns   []int // steps taken in each turn
+	setBack bool  // whether the other client's clock misses each pause
 }
 
-// reached says which clients had already finished when the pause ended, and
-// what each returned.
-type reached struct {
-	slowDone, otherDone bool
-	errs                [2]error
+// client returns the index of the client that takes the given turn.
+func (s schedule) client(turn int) int { return (s.first + turn) % 2 }
+
+// explore tries every length of the given turn and those after it. It returns
+// which clients had finished by the end of each turn in the last run.
+func (e *explorer) explore(s schedule, turn int) (done []bool, err error) {
+	if turn == len(s.turns) {
+		return e.run(s)
+	}
+	for s.turns[turn] = 0; ; s.turns[turn]++ {
+		if done, err = e.explore(s, turn+1); err != nil || done[turn] {
+			return done, err
+		}
+	}
 }
 
-func (s schedule) run(values map[string]string, clients [2]Client, check Check, past [2]*behaviour) (reached, error) {
-	w := newWorld(values)
-	names := [2]string{"A", "B"}
+// run runs one schedule and counts it.
+func (e *explorer) run(s schedule) (done []bool, err error) {
+	w := newWorld(e.start)
 	var runners [2]*runner
-	for i, c := range clients {
-		runners[i] = start(names[i], w, c, past[i])
+	for i, c := range e.clients {
+		runners[i] = start(names[i], w, c, e.past[i])
 		defer runners[i].stop()
 	}
-	slow, other := runners[s.slow], runners[1-s.slow]
 
-	advance(slow, s.before)
-	end := reached{slowDone: slow.done}
-	if !slow.done {
-		began := w.now
-		w.expireAll()
-		w.log("%s: paused until %v", names[s.slow], w.now)
-		if passed := w.now - began; s.setBack && passed > 0 {
-			w.skew[names[1-s.slow]] = -passed
-			w.log("%s: clock set back %v", names[1-s.slow], passed)
+	paused := [2]bool{}
+	for turn, steps := range s.turns {
+		i := s.client(turn)
+		resume(w, i, &paused)
+		advance(runners[i], steps)
+		done = append(done, runners[i].done)
+		if turn < len(s.turns)-1 && !runners[i].done {
+			pause(w, i, s.setBack)
+			paused[i] = true
 		}
 	}
-	advance(other, s.during)
-	end.otherDone = other.done
-	if !slow.done {
-		w.log("%s: resumes", names[s.slow])
-	}
-	for _, r := range []*runner{slow, other} {
-		if advance(r, MaxSteps); !r.done {
-			return end, ErrTooManySteps
+	for turn := len(s.turns); turn < len(s.turns)+2; turn++ {
+		i := s.client(turn)
+		resume(w, i, &paused)
+		if advance(runners[i], MaxSteps); !runners[i].done {
+			return done, ErrTooManySteps
 		}
 	}
+	return done, e.judge(w, runners)
+}
 
+// pause lets every lease expire, and with setBack hides that from the client
+// that is still running.
+func pause(w *world, i int, setBack bool) {
+	began, other := w.now, names[1-i]
+	w.expireAll()
+	w.log("%s: paused until %v", names[i], w.now)
+	if passed := w.now - began; setBack && passed > 0 {
+		w.skew[other] -= passed
+		w.log("%s: clock set back %v", other, passed)
+	}
+}
+
+func resume(w *world, i int, paused *[2]bool) {
+	if paused[i] {
+		w.log("%s: resumes", names[i])
+		paused[i] = false
+	}
+}
+
+// judge checks and counts a schedule that has ended.
+func (e *explorer) judge(w *world, runners [2]*runner) error {
 	// Said before the check: a failure that cannot be replayed proves nothing.
 	for i, r := range runners {
 		if r.node.changed {
-			return end, fmt.Errorf("client %s: %w", names[i], ErrNondeterministic)
+			return fmt.Errorf("client %s: %w", names[i], ErrNondeterministic)
 		}
 	}
 
-	end.errs = [2]error{runners[0].err, runners[1].err}
-	out := Outcome{Values: maps.Clone(w.values), Errs: end.errs}
-	if err := check(out); err != nil {
-		return end, &Failure{Trace: w.trace, Err: err}
+	out := Outcome{Values: maps.Clone(w.values), Errs: [2]error{runners[0].err, runners[1].err}}
+	if err := e.check(out); err != nil {
+		return &Failure{Trace: w.trace, Err: err}
 	}
-	return end, nil
+	e.res.Schedules++
+	for i, err := range out.Errs {
+		if err == nil {
+			e.res.Succeeded[i]++
+		} else {
+			e.lastErrs[i] = err
+		}
+	}
+	return nil
 }
 
 // advance runs up to n steps, stopping early if the client returns.

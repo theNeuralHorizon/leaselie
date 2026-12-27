@@ -45,6 +45,12 @@ model that with `ReadVersion` and `WriteIf`. `WriteIf` returns `ErrConflict` if 
 in between. In the tests, two deposits that retry on a conflict hold in every schedule with no
 lease at all.
 
+## more than one pause
+
+`Explore(start, a, b, check, leaselie.WithPauses(2))` also tries schedules where a client is paused,
+and then the other one is too. Some bugs need that: a client that handles one conflict and gives up
+on the second passes every one-pause schedule. Each extra pause multiplies the number of schedules.
+
 ## what it found
 
 Two clients each add 10 to a balance of 100. If both report success it must be 120.
@@ -107,7 +113,8 @@ go test -v ./...
 
 ## what is missing
 
-- Two clients and one pause per schedule. A bug that needs more will not be found.
+- Two clients, and one pause per schedule unless you ask for more. A bug that needs a third client
+  will not be found.
 - The only clock jump is one client's clock going back by exactly the length of the pause. Forward
   jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
