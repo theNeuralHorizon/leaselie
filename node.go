@@ -21,6 +21,7 @@ type Node struct {
 	lose loss       // the call that gets no reply, if any
 	sent int        // how many calls that can fail it has made
 
+	waiting bool // whether it is in Acquire and someone else is renewing the lease
 	changed bool // whether it did something else than in an earlier run
 }
 
@@ -45,6 +46,7 @@ func (n *Node) Now() time.Duration {
 // Acquire waits until the lease is free, then takes it.
 func (n *Node) Acquire(name string, ttl time.Duration) Lease {
 	n.step()
+	n.waitFor(name)
 	lease := n.world.acquire(name, ttl)
 	n.observe(fmt.Sprintf("acquire %q %v", name, ttl), fmt.Sprint(lease.Token, lease.Expires))
 	n.world.log("%s: acquire %s at %v, token %d", n.name, name, n.world.now, lease.Token)
@@ -209,5 +211,6 @@ func start(name string, w *world, client Client, past *behaviour) *runner {
 func (r *runner) step() {
 	if _, more := r.next(); !more {
 		r.done = true
+		r.node.world.stopRenewing(r.node.name)
 	}
 }

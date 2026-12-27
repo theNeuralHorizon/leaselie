@@ -31,8 +31,13 @@ func (s *Sim) Close() {
 	}
 }
 
-// Step lets client i take one step.
-func (s *Sim) Step(i int) { advance(s.runners[i], 1) }
+// Step lets client i take one step. If it waits for a lease that the other client
+// keeps alive, nothing happens.
+func (s *Sim) Step(i int) {
+	if r := s.runners[i]; !r.done {
+		r.step()
+	}
+}
 
 // StepWithoutReply is Step, but if the step can fail for lack of a reply it
 // does: it takes effect and the client gets ErrNoReply.

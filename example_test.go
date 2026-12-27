@@ -55,3 +55,26 @@ func ExampleExplore() {
 	// fenced read: false, broken: true
 	// fenced read: true, broken: false
 }
+
+// Renewing a lease in the background does not help a client that is paused.
+func ExampleNode_KeepAlive() {
+	start := map[string]string{"balance": "100"}
+	client := func(n *leaselie.Node) error {
+		lease := n.Acquire("account", 10*time.Second)
+		renewal := n.KeepAlive(lease, 10*time.Second)
+		defer renewal.Stop()
+		balance, err := strconv.Atoi(n.Read("balance"))
+		if err != nil {
+			return err
+		}
+		if renewal.Lost() {
+			return leaselie.ErrLost
+		}
+		n.Write("balance", strconv.Itoa(balance+10)) // a pause just before this is enough
+		return nil
+	}
+	_, err := leaselie.Explore(start, client, client, everyDepositCounts)
+	fmt.Println("broken:", err != nil)
+	// Output:
+	// broken: true
+}
