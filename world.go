@@ -18,6 +18,9 @@ var ErrStale = errors.New("stale token")
 // ErrLost means the lease expired, was released or belongs to someone else.
 var ErrLost = errors.New("lease lost")
 
+// ErrHeld means someone else has the lease.
+var ErrHeld = errors.New("lease held")
+
 // ErrConflict means the value changed after the version was read.
 var ErrConflict = errors.New("version conflict")
 
@@ -59,6 +62,18 @@ func (w *world) acquire(name string, ttl time.Duration) Lease {
 	if held, ok := w.leases[name]; ok {
 		w.now = max(w.now, held.Expires)
 	}
+	return w.grant(name, ttl)
+}
+
+// tryAcquire returns ErrHeld if the current lease has not ended.
+func (w *world) tryAcquire(name string, ttl time.Duration) (Lease, error) {
+	if held, ok := w.leases[name]; ok && w.now < held.Expires {
+		return Lease{}, fmt.Errorf("%s, token %d: %w", name, held.Token, ErrHeld)
+	}
+	return w.grant(name, ttl), nil
+}
+
+func (w *world) grant(name string, ttl time.Duration) Lease {
 	w.tokens++
 	lease := Lease{Name: name, Token: w.tokens, Expires: w.now + ttl}
 	w.leases[name] = lease

@@ -12,8 +12,8 @@ type loss struct {
 	arrives bool // whether the call still takes effect
 }
 
-// WithLostReplies adds schedules in which one Renew, WriteFenced or WriteIf
-// returns ErrNoReply. Each such call is tried both ways: it took effect and
+// WithLostReplies adds schedules in which one TryAcquire, Renew, WriteFenced
+// or WriteIf returns ErrNoReply. Each such call is tried both ways: it took effect and
 // the reply was lost, or it never arrived. These schedules have no crashes.
 func WithLostReplies() Option {
 	return func(o *options) { o.lostReplies = true }

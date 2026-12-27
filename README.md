@@ -60,8 +60,8 @@ paying it into the other, although no pause can break it.
 
 ## lost replies
 
-`leaselie.WithLostReplies()` also tries losing one reply per schedule. `Renew`, `WriteFenced` or
-`WriteIf` returns `ErrNoReply`, and the call either took effect or never arrived. The client cannot
+`leaselie.WithLostReplies()` also tries losing one reply per schedule. `TryAcquire`, `Renew`,
+`WriteFenced` or `WriteIf` returns `ErrNoReply`, and the call either took effect or never arrived. The client cannot
 tell which. In the tests, a deposit that retries pays twice and one that assumes success pays
 nothing. One that writes its own id next to the balance, and looks for it before retrying, holds.
 
@@ -132,8 +132,7 @@ go test -v ./...
 - The only clock jump is one client's clock going back by exactly the length of the pause. Forward
   jumps, other sizes, drift and a lease service whose own clock jumps are not modelled.
 - Steps take no time. The clock moves only for a pause or a wait.
-- `Acquire` always waits. There is no try-lock, and `Renew` never runs in the
-  background.
+- `Renew` never runs in the background, and no time passes between two calls to `TryAcquire`.
 - Clients must be written against `Node`. There is no adapter for Redis, etcd or a real store.
 
 ## prior work
