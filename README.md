@@ -76,7 +76,8 @@ old read fixes it, in every schedule with up to two pauses.
 
 This is not a bug in redislock. A lock that expires cannot protect a store that never checks it.
 
-The code must run in one goroutine and must not wait on the real clock.
+If the code makes its calls from other goroutines, wrap it with `leaselie.Concurrent`. It must still
+wait for one call before making the next, and must not wait on the real clock.
 
 ## examples
 
