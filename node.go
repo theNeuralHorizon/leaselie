@@ -51,6 +51,27 @@ func (n *Node) Acquire(name string, ttl time.Duration) Lease {
 	return lease
 }
 
+// TryAcquire takes the lease if it is free, and otherwise returns ErrHeld at
+// once. It can also return ErrNoReply. No time passes between two tries, so a
+// client that tries until it succeeds never finishes: use Acquire for that.
+func (n *Node) TryAcquire(name string, ttl time.Duration) (Lease, error) {
+	n.step()
+	var lease Lease
+	err := n.send(fmt.Sprintf("try to acquire %q %v", name, ttl), func() (string, error) {
+		var err error
+		if lease, err = n.world.tryAcquire(name, ttl); err != nil {
+			n.world.log("%s: not acquired, %v", n.name, err)
+			return "", err
+		}
+		n.world.log("%s: acquire %s at %v, token %d", n.name, name, n.world.now, lease.Token)
+		return fmt.Sprint(lease.Token, lease.Expires), nil
+	})
+	if err != nil {
+		return Lease{}, err
+	}
+	return lease, nil
+}
+
 // Renew makes a lease you still hold run for ttl from now, with the same token.
 // It returns ErrLost if the lease has already ended, or ErrNoReply.
 func (n *Node) Renew(lease Lease, ttl time.Duration) (Lease, error) {
