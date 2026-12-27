@@ -51,6 +51,13 @@ lease at all.
 and then the other one is too. Some bugs need that: a client that handles one conflict and gives up
 on the second passes every one-pause schedule. Each extra pause multiplies the number of schedules.
 
+## crashes
+
+`leaselie.WithCrashes()` also tries stopping a client for good before every step, then letting the
+other one finish. The crashed client's error is `ErrCrashed`, and whatever it had written stays
+written. In the tests this catches a transfer that takes money out of one account and dies before
+paying it into the other, although no pause can break it.
+
 ## what it found
 
 Two clients each add 10 to a balance of 100. If both report success it must be 120.
